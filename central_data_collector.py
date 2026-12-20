@@ -28,7 +28,7 @@ import sys
 import time
 import random
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 from kiteconnect import KiteConnect
 from kiteconnect.exceptions import (
     TokenException, NetworkException, GeneralException,
@@ -45,6 +45,13 @@ MAX_RETRIES = 3
 INITIAL_RETRY_DELAY = 1.0  # seconds
 MAX_RETRY_DELAY = 10.0  # seconds
 BACKOFF_MULTIPLIER = 2.0
+
+# Kite's /quote accepts at most 500 instruments per request and is rate limited to
+# 1 request/second. The whole universe (~220 equities + ~220 futures + NIFTY + VIX)
+# fits in one request, so a normal cycle makes exactly one /quote call.
+KITE_QUOTE_MAX_INSTRUMENTS = 500
+NIFTY_INSTRUMENT = "NSE:NIFTY 50"
+VIX_INSTRUMENT = "NSE:INDIA VIX"
 
 # Configure logging
 logging.basicConfig(
@@ -371,8 +378,8 @@ class CentralDataCollector:
             # Step 1: Fetch ALL data first (don't store yet)
             # ============================================
 
-            # Fetch F&O stock quotes
-            logger.info(f"Fetching quotes for {len(self.stocks)} stocks...")
+            # Fetch F&O stock quotes, NIFTY and VIX in one /quote request
+            logger.info(f"Fetching quotes for {len(self.stocks)} stocks + NIFTY + VIX...")
             stock_quotes, all_quotes_raw, instrument_map_raw = self._fetch_stock_quotes()
             collection_stats['stocks_fetched'] = len(stock_quotes)
             collection_stats['stock_quotes'] = stock_quotes  # Include for rapid_drop_detector
@@ -391,14 +398,15 @@ class CentralDataCollector:
                     logger.info(f"Stored prev_close for {len(prev_close_map)} symbols")
                     self._prev_close_stored = True
 
-            # Fetch NIFTY spot data
-            logger.info("Fetching NIFTY 50 quote...")
-            nifty_quote = self._fetch_nifty_quote()
+            # NIFTY spot and India VIX came back in the same request
+            nifty_quote = all_quotes_raw.get(NIFTY_INSTRUMENT)
+            if nifty_quote is None:
+                logger.error("NIFTY quote missing from the /quote response")
             collection_stats['nifty_fetched'] = (nifty_quote is not None)
 
-            # Fetch India VIX data
-            logger.info("Fetching India VIX quote...")
-            vix_quote = self._fetch_vix_quote()
+            vix_quote = all_quotes_raw.get(VIX_INSTRUMENT)
+            if vix_quote is None:
+                logger.error("VIX quote missing from the /quote response")
             collection_stats['vix_fetched'] = (vix_quote is not None)
 
             # ============================================
@@ -589,7 +597,11 @@ class CentralDataCollector:
 
     def _fetch_stock_quotes(self) -> Tuple[Dict[str, Dict], Dict, Dict]:
         """
-        Fetch F&O stock quotes in batches (equity + futures for OI).
+        Fetch F&O stock quotes (equity + futures for OI) plus NIFTY 50 and India VIX.
+
+        Everything goes in ONE /quote request. Only if the list ever exceeds
+        KITE_QUOTE_MAX_INSTRUMENTS is it split, with REQUEST_DELAY_SECONDS between
+        the parts.
 
         ROBUSTNESS:
         - Retry with exponential backoff on failures
@@ -600,14 +612,12 @@ class CentralDataCollector:
         Returns:
             Tuple of (stock_data, all_raw_quotes, instrument_map)
             - stock_data: {symbol: {price, volume, oi, oi_day_high, oi_day_low}}
-            - all_raw_quotes: raw Kite quotes (for ohlc.close extraction)
+            - all_raw_quotes: raw Kite quotes, including NIFTY_INSTRUMENT and
+              VIX_INSTRUMENT when fetched (for ohlc.close extraction)
             - instrument_map: {instrument_str: symbol}
         """
-        if not self.stocks:
-            return {}, {}, {}
-
         stock_data = {}
-        batch_size = 200  # Kite supports 500, using 200 for safety
+        batch_size = KITE_QUOTE_MAX_INSTRUMENTS
         total_instruments = []
         instrument_map = {}
 
@@ -626,8 +636,12 @@ class CentralDataCollector:
                     total_instruments.append(futures_instrument)
                     instrument_map[futures_instrument] = symbol
 
+        # Indices ride in the same request; they are not in instrument_map, so the
+        # stock parsing below ignores them.
+        total_instruments.extend([NIFTY_INSTRUMENT, VIX_INSTRUMENT])
+
         logger.info(f"Fetching {len(total_instruments)} instruments "
-                   f"({len(self.stocks)} equity + futures)")
+                   f"({len(self.stocks)} equity + futures + NIFTY + VIX)")
 
         # Fetch in batches with robust retry
         all_quotes = {}
@@ -696,44 +710,6 @@ class CentralDataCollector:
                 stock_data[symbol]['oi_day_low'] = 0
 
         return stock_data, all_quotes, instrument_map
-
-    def _fetch_nifty_quote(self) -> Optional[Dict]:
-        """
-        Fetch NIFTY 50 spot quote with retry logic.
-
-        Returns:
-            Quote dict or None
-        """
-        instrument = "NSE:NIFTY 50"
-
-        result = self._retry_with_backoff(
-            lambda: self.kite.quote(instrument)
-        )
-
-        if result:
-            return result.get(instrument)
-
-        logger.error("Failed to fetch NIFTY quote after all retries")
-        return None
-
-    def _fetch_vix_quote(self) -> Optional[Dict]:
-        """
-        Fetch India VIX quote with retry logic.
-
-        Returns:
-            Quote dict or None
-        """
-        instrument = "NSE:INDIA VIX"
-
-        result = self._retry_with_backoff(
-            lambda: self.kite.quote(instrument)
-        )
-
-        if result:
-            return result.get(instrument)
-
-        logger.error("Failed to fetch VIX quote after all retries")
-        return None
 
     def cleanup_old_data(self):
         """
