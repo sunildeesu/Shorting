@@ -117,10 +117,41 @@ class CentralDataCollector:
                 logger.info("✓ Futures mapper initialized")
             except Exception as e:
                 logger.error(f"Failed to initialize futures mapper: {e}")
+            if self.futures_mapper:
+                self._roll_expired_futures()
 
         logger.info("=" * 80)
         logger.info("CENTRAL DATA COLLECTOR - Ready")
         logger.info("=" * 80)
+
+    def _roll_expired_futures(self):
+        """
+        Never quote an expired futures contract.
+
+        The mapping file is refreshed by stock_monitor at ~09:25 in another
+        process, after this collector has loaded it, and this process never
+        reloads it. So on the first session after an expiry the cache still
+        names the expired contract, Kite omits it from /quote, and every row
+        stored OI 0 all session (2026-10-28, 2026-11-25). Refresh here when the
+        cache is empty or any contract has expired - about once a month, so the
+        NFO instrument download is not added to every morning's start-up. If
+        the refresh fails, drop the expired mappings rather than request them.
+        """
+        mapper = self.futures_mapper
+        expired = mapper.expired_symbols()
+        if mapper.mappings and not expired:
+            return
+        try:
+            logger.info(f"Futures mapping stale ({len(expired)} expired, "
+                        f"{len(mapper.mappings)} cached) - refreshing from Kite NFO instruments")
+            mapper.refresh_mappings(self.kite, stock_symbols=self.stocks)
+            logger.info(f"✓ Futures mapping refreshed: {len(mapper.mappings)} contracts")
+        except Exception as e:
+            expired = mapper.expired_symbols()
+            for symbol in expired:
+                del mapper.mappings[symbol]
+            logger.error(f"Futures mapping refresh failed ({e}); dropped {len(expired)} "
+                         f"expired contracts - those symbols get no OI this session")
 
     def _validate_token(self) -> bool:
         """
