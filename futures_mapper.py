@@ -214,6 +214,23 @@ class FuturesMapper:
             logger.error(f"Error checking refresh status: {e}")
             return True  # Err on the side of caution
 
+    def expired_symbols(self, today: Optional[date] = None) -> List[str]:
+        """
+        Symbols whose cached contract expired before `today`.
+
+        Kite drops an expired contract from /quote, so a mapping listed here
+        yields no OI. A mapping whose expiry cannot be read counts as expired.
+        """
+        today = today or date.today()
+        expired = []
+        for symbol, mapping in self.mappings.items():
+            try:
+                if date.fromisoformat(str(mapping['expiry'])[:10]) < today:
+                    expired.append(symbol)
+            except (KeyError, TypeError, ValueError):
+                expired.append(symbol)
+        return expired
+
     def get_stats(self) -> Dict[str, int]:
         """
         Get statistics about futures coverage.
@@ -263,8 +280,10 @@ class FuturesMapper:
                 "stats": self.stats
             }
 
-            # Atomic write: write to temp file, then rename
-            temp_file = f"{self.cache_file}.tmp"
+            # Atomic write: write to temp file, then rename. The temp name is
+            # per-process: the collector, the intraday job and stock_monitor can
+            # all refresh on the morning after an expiry.
+            temp_file = f"{self.cache_file}.{os.getpid()}.tmp"
             with open(temp_file, 'w') as f:
                 json.dump(data, f, indent=2)
 
