@@ -478,11 +478,12 @@ class CentralDataBackfill:
             logger.info(f"\nBackfilling {day.strftime('%Y-%m-%d')}...")
             day_stock_records = 0
 
-            # Skip today if market is still open (will collect live data)
+            # Skip today until its session is over (will collect live data). This
+            # includes before the open: the collector runs this backfill ~09:05.
             if day == datetime.now().date():
                 now = datetime.now().time()
-                if MARKET_START <= now <= MARKET_END:
-                    logger.info(f"  Skipping today - market is open, will collect live data")
+                if now <= MARKET_END:
+                    logger.info(f"  Skipping today - session not over, will collect live data")
                     continue
 
             # Backfill NIFTY first

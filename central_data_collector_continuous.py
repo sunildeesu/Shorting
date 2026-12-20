@@ -83,11 +83,9 @@ def main():
 
     logger.info("✅ Trading day confirmed")
 
-    # Wait for market open if we're early
-    now = datetime.now().time()
-    if now < dt_time(9, 15):
-        logger.info("⏳ Started before market open - waiting...")
-        wait_for_market_open()
+    # Initialise everything BEFORE waiting for the open: the job starts ~09:05 and
+    # start-up takes ~15 s (backfill check, detector/Excel load, NFO instrument
+    # download, NSE results call), so doing it after 09:15 made the first tick late.
 
     # Initialize collector ONCE
     try:
@@ -187,7 +185,7 @@ def main():
         logger.warning(f"⚠️ P&L Tracker init failed (continuing without): {e}")
         pnl_tracker = None
 
-    # Send 9:15 AM quarterly results alert
+    # Send the morning quarterly results alert (before the open, see above)
     try:
         logger.info("Checking for quarterly results today...")
         results_checker = get_results_checker()
@@ -199,6 +197,11 @@ def main():
             logger.info("✅ Morning results alert sent")
     except Exception as e:
         logger.error(f"⚠️ Failed to send morning results alert: {e}")
+
+    # Wait for market open if we're early (start-up work is already done)
+    if datetime.now().time() < dt_time(9, 15):
+        logger.info("⏳ Initialised before market open - waiting...")
+        wait_for_market_open()
 
     # Continuous collection loop
     cycle_count = 0
