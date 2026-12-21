@@ -19,6 +19,7 @@ Author: Claude Opus 4.6
 Date: 2026-02-19
 """
 
+import html
 import logging
 import time
 from datetime import datetime, date, time as dt_time
@@ -26,6 +27,7 @@ from typing import Dict, List, Optional, Set
 
 import config
 import alert_provenance
+import credentials
 from telegram_redaction import redact
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,10 @@ class ClosingWindowDetector:
         self.alert_history = alert_history
         self.telegram = telegram
 
+        # Alerts and summary go to the AI Market Results channel. Keychain only, no .env fallback.
+        self.results_channel_id = credentials.get_secret('TELEGRAM_RESULTS_CHANNEL_ID',
+                                                         env_fallback=False)
+
         # Configuration
         self.min_score = config.CLOSING_WINDOW_MIN_SCORE  # Default: 65
         self.send_summary = config.CLOSING_WINDOW_SEND_SUMMARY  # Default: True
@@ -71,6 +77,7 @@ class ClosingWindowDetector:
         self._bull_alerts_today: int = 0   # Per-direction cap to prevent flood
         self._bear_alerts_today: int = 0
         self._max_alerts_per_direction: int = 4
+        self._results_failures_reported: Set[str] = set()  # One debug report per kind and reason per day
 
         logger.info(f"ClosingWindowDetector initialized (min_score: {self.min_score}, "
                     f"summary: {self.send_summary}, window: 15:10-15:25)")
@@ -85,6 +92,7 @@ class ClosingWindowDetector:
         self._window_scores = {}
         self._bull_alerts_today = 0
         self._bear_alerts_today = 0
+        self._results_failures_reported = set()
         logger.info("ClosingWindowDetector: Daily state reset")
 
     def detect_all(self, current_quotes: Dict[str, Dict]) -> Dict:
@@ -539,7 +547,7 @@ class ClosingWindowDetector:
             parts.append(f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501")
 
             message = "\n".join(parts)
-            return self._send_telegram_message(message)
+            return self._send_to_results_channel(message, symbol)
 
         except Exception as e:
             logger.error(f"ClosingWindowDetector: Failed to send alert for {symbol}: {e}")
@@ -585,29 +593,72 @@ class ClosingWindowDetector:
             parts.append(f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501")
 
             message = "\n".join(parts)
-            self._send_telegram_message(message)
-            logger.info(f"ClosingWindowDetector: Summary sent ({len(buying_sorted)} buying, "
-                       f"{len(selling_sorted)} selling)")
+            if self._send_to_results_channel(message):
+                logger.info(f"ClosingWindowDetector: Summary sent ({len(buying_sorted)} buying, "
+                           f"{len(selling_sorted)} selling)")
 
         except Exception as e:
             logger.error(f"ClosingWindowDetector: Failed to send summary: {e}")
 
-    def _send_telegram_message(self, message: str) -> bool:
-        """Send message to Telegram using the notifier's connection."""
+    def _send_to_results_channel(self, message: str, symbol: Optional[str] = None) -> bool:
+        """
+        Send a stock alert, or the summary (symbol=None), to AI Market Results only.
+
+        Never falls back to the main channel: a missing channel id or a failed
+        send is reported to the debug channel instead.
+        """
+        if not self.results_channel_id:
+            self._report_results_failure("TELEGRAM_RESULTS_CHANNEL_ID not found in Keychain", symbol)
+            return False
+
+        import requests
+
+        url = f"https://api.telegram.org/bot{self.telegram.bot_token}/sendMessage"
+        payload = {
+            "chat_id": self.results_channel_id,
+            "text": alert_provenance.stamp(message),
+            "parse_mode": "HTML"
+        }
         try:
-            import requests
-
-            url = f"https://api.telegram.org/bot{self.telegram.bot_token}/sendMessage"
-            payload = {
-                "chat_id": self.telegram.channel_id,
-                "text": alert_provenance.stamp(message),
-                "parse_mode": "HTML"
-            }
-
             response = requests.post(url, json=payload, timeout=10)
             response.raise_for_status()
             return True
+        except requests.exceptions.HTTPError as e:
+            logger.error(f"ClosingWindowDetector: Results channel send failed: {redact(e)}")
+            self._report_results_failure(f"Telegram rejected the send (HTTP {response.status_code})", symbol)
+        except requests.exceptions.RequestException as e:
+            logger.error(f"ClosingWindowDetector: Results channel send failed: {redact(e)}")
+            self._report_results_failure(f"Telegram send failed ({type(e).__name__})", symbol)
+        return False
 
-        except Exception as e:
-            logger.error(f"ClosingWindowDetector: Telegram send failed: {redact(e)}")
-            return False
+    def _report_results_failure(self, reason: str, symbol: Optional[str] = None):
+        """Log an undelivered alert or summary (symbol=None) and report it to debug."""
+        what = f"{symbol} alert" if symbol else "summary"
+        logger.error(f"ClosingWindowDetector: {what} not delivered to results channel: {reason}")
+        # Undelivered stock alerts are retried every minute; don't flood debug. The
+        # summary is keyed separately so an earlier stock failure can't hide its loss.
+        report_key = ("alert" if symbol else "summary") + f": {reason}"
+        if report_key in self._results_failures_reported:
+            return
+
+        # send_debug() falls back to the main channel when no debug channel is set
+        if not self.telegram.stock_alerts.debug_channel_id:
+            logger.error("ClosingWindowDetector: No debug channel configured - failure only logged")
+            return
+
+        if symbol:
+            title = "Closing window alert not delivered"
+            subject = f"Stock: {html.escape(symbol)}\n"
+            note = "Further stock alert failures today with this reason are only logged."
+        else:
+            title = "Closing window summary not delivered"
+            subject = ""
+            note = "The summary is not retried today."
+        if self.telegram.send_debug(
+            f"\u26a0\ufe0f <b>{title}</b>\n"
+            f"{subject}"
+            f"Channel: AI Market Results\n"
+            f"Reason: {html.escape(reason)}\n"
+            f"Not sent to the main channel. {note}"
+        ):
+            self._results_failures_reported.add(report_key)
