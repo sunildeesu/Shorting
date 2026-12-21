@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-The closing-window "INSTITUTIONAL ACTIVITY DETECTED" alert goes to the AI Market
-Results channel, and never to the main channel.
+The closing-window "INSTITUTIONAL ACTIVITY DETECTED" alert and the 3:25 PM "CLOSING
+WINDOW SUMMARY" go to the AI Market Results channel, and never to the main channel.
 
 The contract pinned here:
 
-  * the alert is posted once, to the TELEGRAM_RESULTS_CHANNEL_ID channel;
+  * each message is posted once, to the TELEGRAM_RESULTS_CHANNEL_ID channel;
   * that id is read from the Keychain only (no .env fallback) and never logged;
   * a missing id, a rejected send or a connection error is reported to the debug
-    channel, once per reason per day, with nothing sent to main - including when no
+    channel (stock alerts once per reason per day, the summary always), with nothing sent to main - including when no
     debug channel is configured, where send_debug() itself would fall back to main;
-  * the 3:25 PM summary still goes to main.
+  * "Summary sent" is logged only when the summary was delivered.
 
 Runs offline: requests.post is mocked and the credentials are fake.
 """
@@ -133,12 +133,54 @@ class ResultsChannelTest(unittest.TestCase):
         self.assertFalse(self._alert(self._detector(results_id=None, debug_channel=None)))
         self.assertEqual(self.sent, [])
 
-    def test_summary_still_goes_to_main(self):
-        detector = self._detector()
+    def _summary(self, detector):
+        """Send the summary and return the log text."""
         detector._window_scores = {'RELIANCE': SCORE}
-        detector._send_summary(0.1)
-        self.assertEqual(self._channels(), [MAIN])
+        with self.assertLogs(level='DEBUG') as logs:
+            detector._send_summary(0.1)
+        return '\n'.join(logs.output)
+
+    def test_summary_goes_only_to_results_channel(self):
+        log = self._summary(self._detector())
+        self.assertEqual(self._channels(), [RESULTS])
         self.assertIn('CLOSING WINDOW SUMMARY', self.sent[0][1])
+        self.assertIn('Summary sent', log)
+
+    def _assert_summary_failure_reported(self, log, reason):
+        self.assertNotIn(MAIN, self._channels())
+        self.assertEqual(self._channels()[-1], DEBUG)
+        report = self.sent[-1][1]
+        self.assertIn('summary not delivered', report)
+        self.assertIn(reason, report)
+        self.assertNotIn('Stock:', report)
+        self.assertNotIn('Summary sent', log)
+        self.assertNotIn(RESULTS, log + report)
+
+    def test_summary_missing_id_goes_to_debug_not_main(self):
+        log = self._summary(self._detector(results_id=None))
+        self.assertEqual(self._channels(), [DEBUG])
+        self._assert_summary_failure_reported(log, 'TELEGRAM_RESULTS_CHANNEL_ID')
+
+    def test_summary_failed_send_goes_to_debug_not_main(self):
+        for outcome, reason in ((403, 'HTTP 403'),
+                                (requests.exceptions.ConnectionError('refused'), 'ConnectionError')):
+            with self.subTest(reason=reason):
+                self.sent.clear()
+                self.results_outcome = outcome
+                log = self._summary(self._detector())
+                self.assertEqual(self._channels(), [RESULTS, DEBUG])
+                self._assert_summary_failure_reported(log, reason)
+
+    def test_earlier_stock_failure_does_not_hide_summary_failure(self):
+        detector = self._detector(results_id=None)
+        self._alert(detector)
+        log = self._summary(detector)
+        self.assertEqual(self._channels(), [DEBUG, DEBUG])
+        self._assert_summary_failure_reported(log, 'TELEGRAM_RESULTS_CHANNEL_ID')
+
+    def test_summary_without_debug_channel_never_reaches_main(self):
+        self._summary(self._detector(results_id=None, debug_channel=None))
+        self.assertEqual(self.sent, [])
 
     def test_id_is_read_from_keychain_and_never_from_env(self):
         hit = subprocess.CompletedProcess([], 0, stdout=RESULTS + '\n', stderr='')
