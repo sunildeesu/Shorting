@@ -175,7 +175,7 @@ verifiable without a broker: NSE's F&O bhavcopy is public and unauthenticated
 2025-09-01 — last Thursday expiry 2025-08-28, first Tuesday expiry 2025-09-02 — and holidays
 shift an expiry BACK one session, never forward. Never write weekday arithmetic; call
 `market_utils.get_next_weekly_expiry()`, whose docstring carries the rule and its two known
-limitations (Muhurat sessions, and dependence on the 2025–2026-only `NSE_HOLIDAYS` table).
+limitations (Muhurat sessions, and dependence on the 2025–2027-only `NSE_HOLIDAYS` table).
 `tests/test_weekly_expiry_resolver.py` pins it against NSE-confirmed expiry dates. The live
 path is separate and already correct: `nifty_option_analyzer.py` resolves from the NFO
 instrument dump and computes no weekday.
