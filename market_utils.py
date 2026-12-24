@@ -46,7 +46,18 @@ NSE_HOLIDAYS = {
         date(2026, 11, 24),  # Prakash Gurpurb Sri Guru Nanak Dev
         date(2026, 12, 25),  # Christmas
     ],
-    # TODO: Add 2027 holidays when NSE publishes the list (usually in December)
+    2027: [
+        date(2027, 1, 26),   # Republic Day
+        date(2027, 3, 10),   # Id-Ul-Fitr (Ramadan Eid)
+        date(2027, 3, 22),   # Holi
+        date(2027, 3, 26),   # Good Friday
+        date(2027, 4, 14),   # Dr. Baba Saheb Ambedkar Jayanti
+        date(2027, 4, 15),   # Shri Ram Navami
+        date(2027, 4, 19),   # Shri Mahavir Jayanti
+        date(2027, 5, 17),   # Bakri Id
+        date(2027, 6, 16),   # Muharram
+        date(2027, 10, 29),  # Diwali Laxmi Pujan (Muhurat Trading session that day)
+    ],
 }
 
 def get_current_ist_time() -> datetime:
@@ -186,10 +197,10 @@ def get_next_weekly_expiry(from_date: date) -> date:
       A holiday-table-based resolver cannot see that, so it gets those weeks wrong unless the
       table happens to list the day as a holiday. That is 2 dates out of 263.
 
-    * Correctness depends entirely on NSE_HOLIDAYS above, which covers 2025 and 2026 only.
+    * Correctness depends entirely on NSE_HOLIDAYS above, which covers 2025 through 2027 only.
       For any other year is_nse_holiday() returns False meaning "not a holiday", so this
-      resolver silently stops shifting for holidays -- before 2025 and from 2027-01-01. The
-      2027 gap is tracked separately; do not read an unshifted pre-2025 date as verified.
+      resolver silently stops shifting for holidays -- before 2025 and from 2028-01-01. Do
+      not read an unshifted pre-2025 date as verified.
     """
     if isinstance(from_date, datetime):
         from_date = from_date.date()
